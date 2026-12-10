@@ -47,13 +47,13 @@ Item {
   readonly property color accent: Commons.Color.accent
   readonly property color urgentColor: Commons.Color.urgent
 
-  readonly property int pad: Style.space(16)
-  readonly property int gap: Style.space(14)
-  readonly property int micSize: Style.space(40)
-  readonly property int controlSize: Style.space(38)
-  readonly property int cardWidth: Style.space(400)
-  readonly property int cardHeight: Style.space(94)
-  readonly property int waveHeight: Style.space(22)
+  readonly property int pad: Style.space(12)
+  readonly property int gap: Style.space(10)
+  readonly property int micSize: Style.space(32)
+  readonly property int controlSize: Style.space(32)
+  readonly property int cardWidth: Style.space(344)
+  readonly property int cardHeight: Style.space(72)
+  readonly property int waveHeight: Style.space(16)
 
   Commons.Translations {
     id: strings
