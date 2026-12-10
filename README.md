@@ -1,8 +1,6 @@
 # FreeWhisper — voice typing for Omarchy
 
-[![FreeWhisper demo](preview.png)](assets/demo.mp4)
-
-▶ [Watch the 11-second demo](assets/demo.mp4)
+![FreeWhisper demo](assets/demo.gif)
 
 A floating voice-typing overlay for Omarchy/Hyprland: press
 **SUPER+H**, speak, press **Enter** — and the transcription is typed at your
