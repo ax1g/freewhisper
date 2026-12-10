@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "ax1g",
   "license": "MIT",
-  "description": "Free, unlimited voice typing for Omarchy — a Windows-style SUPER+H dictation overlay powered by whisper.cpp. No paid app, no minute limits, no cloud: everything transcribes locally on your machine.",
+  "description": "Free, unlimited voice typing for Omarchy — press SUPER+H, speak, and text appears at your cursor. Powered by whisper.cpp and fully local: no paid app, no minute limits, no cloud.",
   "kinds": [
     "panel"
   ],

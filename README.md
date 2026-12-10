@@ -2,7 +2,7 @@
 
 ![FreeWhisper demo](assets/demo.mp4)
 
-A Windows 11-style voice-typing overlay for Omarchy/Hyprland: press
+A floating voice-typing overlay for Omarchy/Hyprland: press
 **SUPER+H**, speak, press **Enter** — and the transcription is typed at your
 cursor.
 

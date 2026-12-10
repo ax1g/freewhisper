@@ -8,7 +8,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "DictationModel.js" as Model
 
-// The voice-typing card: a Windows-style floating overlay at the bottom
+// The voice-typing card: a floating overlay at the bottom
 // centre, the same place the volume OSD sits. SUPER + H opens it already
 // recording; SUPER + H again, or the mic button, stops and transcribes.
 // While recording, live input peaks from PipeWire drive the waveform.
