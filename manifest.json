@@ -7,10 +7,19 @@
   "license": "MIT",
   "description": "Free, unlimited voice typing for Omarchy — press SUPER+H, speak, and text appears at your cursor. Powered by whisper.cpp and fully local: no paid app, no minute limits, no cloud.",
   "kinds": [
-    "panel"
+    "panel",
+    "bar-widget"
   ],
   "keepLoaded": true,
   "entryPoints": {
-    "panel": "Dictation.qml"
+    "panel": "Dictation.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "FreeWhisper",
+    "description": "Mic button that opens FreeWhisper settings",
+    "category": "Productivity",
+    "allowMultiple": false,
+    "defaultSection": "right"
   }
 }

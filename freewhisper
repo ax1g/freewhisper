@@ -3,38 +3,103 @@
 #
 # Usage: freewhisper <toggle|start|stop|cancel|status|preview <state>>
 #
-# toggle  start recording when idle, transcribe and type when recording
-# start   begin recording the default source (16 kHz mono, whisper's format)
-# stop    stop, transcribe offline with whisper-cli, type at the cursor
-# cancel  discard the current recording without transcribing
-# status  print the current state for scripts and diagnostics
-# preview show the overlay in a state without recording (UI review only)
+# toggle    start recording when idle, transcribe and type when recording
+# start     begin recording the default source (16 kHz mono, whisper's format)
+# stop      stop, transcribe offline with whisper-cli, type at the cursor
+# cancel    discard the current recording without transcribing
+# status    print the current state for scripts and diagnostics
+# preview   show the overlay in a state without recording (UI review only)
 #
 # The audio never leaves the machine. The default source must be live and
-# unmuted; dictation never changes the mute state itself.
+# unmuted; dictation never changes the mute state itself. Recordings and
+# overlay state live in a private per-user runtime directory; transcripts
+# only reach the clipboard when explicitly enabled in settings.
 
 set -uo pipefail
 
-STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/freewhisper"
-MODEL="${FREEWHISPER_MODEL:-$HOME/.local/share/freewhisper/models/ggml-base.en.bin}"
-MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin"
-LANGUAGE="${FREEWHISPER_LANGUAGE:-en}"
-THREADS="${FREEWHISPER_THREADS:-$(nproc)}"
+die() {
+  echo "freewhisper: $1" >&2
+  exit 1
+}
 
+# A directory we may trust with recordings: real, user-owned, and accessible
+# to no one else. Anything less and we refuse to run rather than fall back
+# to a predictable shared location.
+check_private_dir() {
+  local dir="$1" perms
+  [[ -d $dir && ! -L $dir ]] || return 1
+  [[ $(stat -c %u "$dir" 2>/dev/null) == "$UID" ]] || return 1
+  perms="$(stat -c %a "$dir" 2>/dev/null)" || return 1
+  (( (8#$perms & 8#077) == 0 ))
+}
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-}"
+check_private_dir "$RUNTIME_DIR" || die "requires a private, user-owned XDG_RUNTIME_DIR"
+
+STATE_DIR="$RUNTIME_DIR/freewhisper"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+MODELS_DIR="$DATA_HOME/freewhisper/models"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/freewhisper"
+CONFIG_FILE="$CONFIG_DIR/settings.json"
+
+STATE_FILE="$STATE_DIR/state.json"
 LOCK_FILE="$STATE_DIR/lock"
 PID_FILE="$STATE_DIR/recorder.pid"
 WAV_FILE="$STATE_DIR/recording.wav"
 
-mkdir -p "$STATE_DIR"
+LANGUAGE="${FREEWHISPER_LANGUAGE:-en}"
+THREADS="${FREEWHISPER_THREADS:-$(nproc)}"
+
+# Managed models are pinned to an exact revision and digest; anything else
+# (including a stale or tampered cache file) is re-downloaded and verified.
+MODEL_REVISION="5359861c739e955e79d9a303bcbc70fb988958b1"
+BASE_SHA256="a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"
+BASE_SIZE=147964211
+SMALL_SHA256="c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d"
+SMALL_SIZE=487614201
+
+MODEL_FILE=""
+MODEL_URL=""
+MODEL_SHA256=""
+MODEL_SIZE=0
+REC_PID=""
+REC_START=""
+
+if [[ -e $STATE_DIR ]]; then
+  [[ -d $STATE_DIR && ! -L $STATE_DIR ]] || die "state directory $STATE_DIR is not a real directory"
+  [[ $(stat -c %u "$STATE_DIR" 2>/dev/null) == "$UID" ]] || die "state directory $STATE_DIR is not user-owned"
+  chmod 700 "$STATE_DIR" || die "cannot secure state directory $STATE_DIR"
+  check_private_dir "$STATE_DIR" || die "state directory $STATE_DIR is not private"
+else
+  install -d -m 700 "$STATE_DIR" || die "cannot create state directory $STATE_DIR"
+fi
+# Everything created from here (lock, pid, wav, state) is owner-only.
+umask 077
 
 notify() {
   omarchy-notification-send "FreeWhisper" "$1" >/dev/null 2>&1 || true
 }
 
-# IPC into the shell's dictation overlay. Best effort: dictation still works
-# when the shell is restarting, only the card is missing for that moment.
-ipc() {
-  omarchy-shell -q freewhisper "$@" >/dev/null 2>&1 || true
+# Overlay state is handed over through a private file in the runtime
+# directory (owner-only), never through process arguments.
+state_json() {
+  local state="$1"
+  shift
+  jq -cn --arg state "$state" --argjson written "$(date +%s%3N)" "$@" \
+    '{state: $state, written: $written} + ($ARGS.named | del(.state, .written))'
+}
+
+write_state() {
+  local temporary="$STATE_DIR/.state.tmp.$$"
+  cat >"$temporary" && mv -f "$temporary" "$STATE_FILE"
+}
+
+show_state() {
+  state_json "$@" | write_state
+}
+
+close_state() {
+  state_json closed | write_state
 }
 
 # While recording, the compositor sits in the dictated submap so Enter (or
@@ -49,19 +114,6 @@ submap_reset() {
   hyprctl dispatch 'hl.dsp.submap("reset")' >/dev/null 2>&1 || true
 }
 
-# state_json STATE [jq assignment...]
-state_json() {
-  local state="$1"
-  shift
-  jq -cn --arg state "$state" "$@" '$state as $s | {state: $s} + ($ARGS.named | del(.state))'
-}
-
-show_state() {
-  local state="$1"
-  shift
-  ipc show "$(state_json "$state" "$@")"
-}
-
 fail() {
   submap_reset
   show_state error --arg message "$1"
@@ -69,36 +121,169 @@ fail() {
   exit 1
 }
 
+# --- recorder identity -----------------------------------------------------
+# A bare PID proves nothing (PIDs get reused). We record the process start
+# time and verify both it and the command line before ever signalling.
+
+recorder_starttime() {
+  local pid="$1"
+  [[ -r /proc/$pid/stat ]] || return 1
+  awk '{sub(/^.*\)[ ]/, ""); print $20}' "/proc/$pid/stat" 2>/dev/null
+}
+
+recorder_verified() {
+  local pid="$1" start="$2" cmdline
+  [[ $pid =~ ^[0-9]+$ && -n $start && $start != 0 ]] || return 1
+  [[ $(recorder_starttime "$pid") == "$start" ]] || return 1
+  cmdline="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)" || return 1
+  [[ $cmdline == *pw-record* && $cmdline == *"$WAV_FILE"* ]]
+}
+
+read_recorder() {
+  REC_PID=""
+  REC_START=""
+  [[ -f $PID_FILE ]] || return 1
+  read -r REC_PID REC_START <"$PID_FILE" || return 1
+  [[ -n $REC_PID && -n $REC_START ]]
+}
+
 recording() {
-  [[ -f $PID_FILE ]] && kill -0 "$(cat "$PID_FILE" 2>/dev/null)" 2>/dev/null
+  read_recorder || return 1
+  recorder_verified "$REC_PID" "$REC_START"
 }
 
 stop_recorder() {
-  local pid
-  [[ -f $PID_FILE ]] || return 0
-  pid="$(cat "$PID_FILE" 2>/dev/null)"
+  read_recorder || { rm -f "$PID_FILE"; return 0; }
+  local pid="$REC_PID" start="$REC_START"
   rm -f "$PID_FILE"
-  [[ -n $pid ]] || return 0
+  recorder_verified "$pid" "$start" || return 0
   kill "$pid" 2>/dev/null
   for _ in $(seq 1 30); do
     kill -0 "$pid" 2>/dev/null || return 0
     sleep 0.05
   done
-  kill -9 "$pid" 2>/dev/null
+  if recorder_verified "$pid" "$start"; then
+    kill -9 "$pid" 2>/dev/null
+  fi
   wait "$pid" 2>/dev/null
 }
 
-ensure_model() {
-  [[ -s $MODEL ]] && return 0
-  show_state preparing
-  notify "Downloading speech model (~148 MB)…"
-  mkdir -p "$(dirname "$MODEL")"
-  local temporary="$MODEL.part"
-  if ! curl -fsSL --max-time 900 -o "$temporary" "$MODEL_URL"; then
-    rm -f "$temporary"
-    fail "Could not download the speech model"
+# --- settings --------------------------------------------------------------
+
+clipboard_enabled() {
+  case "${FREEWHISPER_CLIPBOARD:-}" in
+    on) return 0 ;;
+    off) return 1 ;;
+  esac
+  [[ -f $CONFIG_FILE ]] && [[ $(jq -r '.clipboard // false' "$CONFIG_FILE" 2>/dev/null) == true ]]
+}
+
+typing_method() {
+  case "${FREEWHISPER_TYPING:-}" in
+    argv | stdin) echo "$FREEWHISPER_TYPING"; return ;;
+  esac
+  local method=""
+  [[ -f $CONFIG_FILE ]] && method="$(jq -r '.typing // "argv"' "$CONFIG_FILE" 2>/dev/null)"
+  [[ $method == stdin ]] && echo stdin || echo argv
+}
+
+model_choice() {
+  local choice=""
+  [[ -f $CONFIG_FILE ]] && choice="$(jq -r '.model // "base"' "$CONFIG_FILE" 2>/dev/null)"
+  [[ $choice == small ]] && echo small || echo base
+}
+
+set_model_spec() {
+  local choice="$1"
+  if [[ $choice == small ]]; then
+    MODEL_FILE="$MODELS_DIR/ggml-small.en.bin"
+    MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/$MODEL_REVISION/ggml-small.en.bin"
+    MODEL_SHA256="$SMALL_SHA256"
+    MODEL_SIZE=$SMALL_SIZE
+  else
+    MODEL_FILE="$MODELS_DIR/ggml-base.en.bin"
+    MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/$MODEL_REVISION/ggml-base.en.bin"
+    MODEL_SHA256="$BASE_SHA256"
+    MODEL_SIZE=$BASE_SIZE
   fi
-  mv -f "$temporary" "$MODEL"
+}
+
+resolve_model() {
+  if [[ -n ${FREEWHISPER_MODEL:-} ]]; then
+    MODEL_FILE="$FREEWHISPER_MODEL"
+    MODEL_URL=""
+    MODEL_SHA256=""
+    MODEL_SIZE=0
+    return 0
+  fi
+  set_model_spec "$(model_choice)"
+}
+
+write_setting() {
+  local key="$1" value="$2" temporary
+  install -d -m 700 "$CONFIG_DIR" || return 1
+  temporary="$(mktemp "$CONFIG_DIR/.settings.XXXXXX")" || return 1
+  if [[ -s $CONFIG_FILE ]]; then
+    jq --argjson v "$value" --arg k "$key" '. + {($k): $v}' "$CONFIG_FILE" >"$temporary" || { rm -f "$temporary"; return 1; }
+  else
+    jq -cn --argjson v "$value" --arg k "$key" '{($k): $v}' >"$temporary" || { rm -f "$temporary"; return 1; }
+  fi
+  chmod 600 "$temporary"
+  mv -f "$temporary" "$CONFIG_FILE"
+}
+
+# --- managed model -----------------------------------------------------------
+
+verify_managed_model() {
+  local file="$1" sha="$2" size="$3"
+  [[ -f $file && ! -L $file ]] || return 1
+  [[ $(stat -c%s "$file" 2>/dev/null) == "$size" ]] || return 1
+  [[ $(sha256sum "$file" 2>/dev/null | awk '{print $1}') == "$sha" ]]
+}
+
+ensure_named_model() {
+  local choice="$1" show_card="${2:-true}"
+  set_model_spec "$choice"
+
+  install -d -m 700 "$MODELS_DIR"
+  chmod 700 "$MODELS_DIR" 2>/dev/null || true
+
+  if verify_managed_model "$MODEL_FILE" "$MODEL_SHA256" "$MODEL_SIZE"; then
+    chmod 600 "$MODEL_FILE" 2>/dev/null || true
+    return 0
+  fi
+
+  if [[ $show_card == true ]]; then
+    show_state preparing
+    notify "Downloading speech model…"
+  fi
+  local temporary
+  temporary="$(mktemp "$MODELS_DIR/.download.XXXXXX")" || return 1
+  if ! curl -fsSL --max-time 1800 --max-filesize "$MODEL_SIZE" -o "$temporary" "$MODEL_URL"; then
+    rm -f "$temporary"
+    [[ $show_card == true ]] && fail "Could not download the speech model"
+    notify "Speech model download failed"
+    return 1
+  fi
+  if ! verify_managed_model "$temporary" "$MODEL_SHA256" "$MODEL_SIZE"; then
+    rm -f "$temporary"
+    [[ $show_card == true ]] && fail "Downloaded speech model failed verification"
+    notify "Speech model download failed verification"
+    return 1
+  fi
+  chmod 600 "$temporary"
+  mv -f "$temporary" "$MODEL_FILE"
+  [[ $show_card == true ]] || notify "Speech model installed"
+}
+
+ensure_model() {
+  resolve_model
+  if [[ -z $MODEL_URL ]]; then
+    # User-managed model via FREEWHISPER_MODEL: their file, their checks.
+    [[ -s $MODEL_FILE ]] || fail "Speech model not found at $MODEL_FILE"
+    return 0
+  fi
+  ensure_named_model "$(model_choice)" true
 }
 
 require_commands() {
@@ -122,7 +307,10 @@ clip_is_silent() {
 }
 
 start_recording() {
-  require_commands pw-record pactl whisper-cli wtype wl-copy
+  require_commands pw-record pactl whisper-cli wtype jq
+  if clipboard_enabled; then
+    require_commands wl-copy
+  fi
 
   local source_name mute
   source_name="$(pactl get-default-source 2>/dev/null)" || fail "No audio input found"
@@ -139,7 +327,12 @@ start_recording() {
   # Close the lock FD in the child: it outlives this start invocation, and
   # inheriting the lock would make every later toggle/stop exit silently.
   pw-record --target="$source_name" --rate=16000 --channels=1 "$WAV_FILE" >/dev/null 2>&1 9>&- &
-  printf '%s\n' "$!" >"$PID_FILE"
+  local pid=$! start=""
+  for _ in $(seq 1 25); do
+    start="$(recorder_starttime "$pid" 2>/dev/null)" && [[ -n $start ]] && break
+    sleep 0.02
+  done
+  printf '%s %s\n' "$pid" "${start:-0}" >"$PID_FILE"
 
   # Give the recorder a moment to fail on a dead source before the card claims
   # it is listening.
@@ -152,7 +345,7 @@ start_recording() {
   submap_enter
 
   show_state recording \
-    --argjson pid "$(cat "$PID_FILE")" \
+    --argjson pid "$pid" \
     --argjson since "$(date +%s%3N)"
 }
 
@@ -176,7 +369,7 @@ transcribe_recording() {
   fi
 
   local text
-  text="$(timeout 90 whisper-cli -m "$MODEL" -l "$LANGUAGE" -t "$THREADS" -nt --no-prints -f "$WAV_FILE" 2>/dev/null |
+  text="$(timeout 90 whisper-cli -m "$MODEL_FILE" -l "$LANGUAGE" -t "$THREADS" -nt --no-prints -f "$WAV_FILE" 2>/dev/null |
     sed -e '/^\[.*\]$/d' -e '/^[[:space:]]*$/d' |
     tr '\n' ' ' |
     sed -e 's/[[:space:]]\+/ /g' -e 's/^ //' -e 's/ $//' |
@@ -189,17 +382,29 @@ transcribe_recording() {
     return 0
   fi
 
-  # Keep the transcript on the clipboard even when typing into the focused
-  # window succeeds, so it is still there for a later paste.
-  if command -v wl-copy >/dev/null 2>&1; then
+  # Transcripts are only copied to the clipboard when the user opts in via
+  # settings; by default they exist only in the typed text and the private
+  # overlay state file.
+  local copied=false
+  if clipboard_enabled && command -v wl-copy >/dev/null 2>&1; then
     printf '%s' "$text" | wl-copy --type text/plain >/dev/null 2>&1 9>&- &
     disown 2>/dev/null || true
+    copied=true
   fi
 
-  if wtype -- "$text" 2>/dev/null; then
-    show_state done --arg text "$text"
+  local typed=false
+  if [[ $(typing_method) == stdin ]]; then
+    printf '%s' "$text" | wtype - 2>/dev/null && typed=true
   else
+    wtype -- "$text" 2>/dev/null && typed=true
+  fi
+
+  if [[ $typed == true ]]; then
+    show_state done --arg text "$text"
+  elif [[ $copied == true ]]; then
     show_state done --arg text "$text" --arg message "Copied to the clipboard"
+  else
+    show_state done --arg text "$text" --arg message "Typing failed"
   fi
 }
 
@@ -207,7 +412,7 @@ cancel_recording() {
   stop_recorder
   submap_reset
   rm -f "$WAV_FILE"
-  ipc close
+  close_state
 }
 
 case "${1:-}" in
@@ -219,6 +424,59 @@ case "${1:-}" in
     else
       echo "idle"
     fi
+    exit 0
+    ;;
+  toggle-clipboard)
+    # For the bar popup: flip the setting without reopening the card.
+    if clipboard_enabled; then
+      write_setting clipboard false || die "could not save settings"
+    else
+      write_setting clipboard true || die "could not save settings"
+    fi
+    exit 0
+    ;;
+  cycle-model)
+    if [[ $(model_choice) == small ]]; then
+      write_setting model '"base"' || die "could not save settings"
+    else
+      write_setting model '"small"' || die "could not save settings"
+    fi
+    exit 0
+    ;;
+  toggle-typing)
+    if [[ $(typing_method) == stdin ]]; then
+      write_setting typing '"argv"' || die "could not save settings"
+    else
+      write_setting typing '"stdin"' || die "could not save settings"
+    fi
+    exit 0
+    ;;
+  reset-settings)
+    write_setting clipboard false || die "could not save settings"
+    write_setting model '"base"' || die "could not save settings"
+    write_setting typing '"argv"' || die "could not save settings"
+    exit 0
+    ;;
+  install-model)
+    case "${2:-}" in
+      base | small) ensure_named_model "$2" false || exit 1 ;;
+      *) echo "Usage: freewhisper install-model <base|small>" >&2; exit 1 ;;
+    esac
+    exit 0
+    ;;
+  model-installed)
+    case "${2:-}" in
+      base | small)
+        set_model_spec "$2"
+        verify_managed_model "$MODEL_FILE" "$MODEL_SHA256" "$MODEL_SIZE"
+        exit $?
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  close)
+    close_state
+    submap_reset
     exit 0
     ;;
   preview)
@@ -237,7 +495,7 @@ case "${1:-}" in
         show_state "$2" --argjson demo true
         ;;
       close | idle)
-        ipc close
+        close_state
         ;;
       *)
         echo "Usage: freewhisper preview <recording|transcribing|preparing|done|empty|error|close>" >&2
@@ -247,6 +505,8 @@ case "${1:-}" in
     exit 0
     ;;
 esac
+
+resolve_model
 
 # One dictation at a time. The lock covers start, transcription and cancel so
 # a second tap cannot clobber the clip being read.
@@ -261,7 +521,7 @@ case "${1:-}" in
     ;;
   start)
     recording || start_recording
-    ;;
+  ;;
   stop)
     if recording; then
       transcribe_recording
@@ -269,7 +529,7 @@ case "${1:-}" in
       # No recorder but the submap may still be armed (script killed mid-way):
       # a plain stop always leaves the compositor in the main submap.
       submap_reset
-      ipc close
+      close_state
     fi
     ;;
   cancel)

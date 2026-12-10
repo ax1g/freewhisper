@@ -1,8 +1,8 @@
 .pragma library
 
-// Overlay state for freewhisper. The script sends one JSON payload per
-// transition over the shell's `dictation` IPC target; everything here is a
-// pure function of that payload so the card never has to trust it.
+// Overlay state for freewhisper. The script writes one JSON payload per
+// transition to a private state file; everything here is a pure function
+// of that payload so the card never has to trust it.
 
 var knownModes = ({
   recording: true,
@@ -36,7 +36,8 @@ function normalize(payload) {
     message: clean(data.message, 160),
     since: Math.max(0, finite(data.since)),
     pid: Math.max(0, Math.floor(finite(data.pid))),
-    demo: data.demo === true
+    demo: data.demo === true,
+    written: finite(data.written)
   }
 }
 

@@ -30,27 +30,38 @@ cd freewhisper && ./install.sh
 | `Enter` | Stop, transcribe, type at cursor |
 | `Escape` | Cancel and discard |
 
-Every transcript is typed at the cursor **and auto-copied to the
-clipboard**, so it stays in clipboard history: paste it later, or recover
-it if typing ever misses. Audio never leaves your machine; the speech
-model (~148 MB) downloads once on first run to
-`~/.local/share/freewhisper/models/`.
+Transcripts are typed at the cursor and are **not** copied to the
+clipboard by default. Enable “Clipboard history” in the bar menu
+(FreeWhisper waveform icon) if you want them kept in clipboard history. Recordings, transcripts, and overlay state stay in a
+private per-user runtime directory, and the displayed transcript clears
+when the session locks. Audio never leaves your machine; the speech model
+downloads once on first run to `~/.local/share/freewhisper/models/`.
 
 Preview card states without the mic: `freewhisper preview done`
 (also `recording`, `transcribing`, `preparing`, `empty`, `error`, `close`).
 
 ## Config
 
-Environment variables: `FREEWHISPER_MODEL` (model file),
+Click the FreeWhisper waveform icon in the bar for the menu:
+**Clipboard history** copy on/off (default off), **Model** — Base
+(~148 MB, default) or Small (~488 MB, better accuracy, slower) — and
+**Typing**: `argv` (default, reliable) or `stdin` (keeps text out of
+process arguments, but may drop letters). Managed downloads are pinned to an exact
+whisper.cpp revision and SHA-256 verified before use, and cached files are
+re-verified on every start.
+
+Environment variables override settings: `FREEWHISPER_CLIPBOARD=on|off`,
+`FREEWHISPER_TYPING=argv|stdin`,
 `FREEWHISPER_LANGUAGE` (default `en`), `FREEWHISPER_THREADS` (default: all
-cores). For better accuracy, point `FREEWHISPER_MODEL` at a larger model
-such as `ggml-small.en.bin`.
+cores), and `FREEWHISPER_MODEL` (path to your own model file; user-managed,
+so not digest-verified).
 
 ## Removal
 
 ```sh
 omarchy plugin disable io.github.ax1g.freewhisper
 rm -rf ~/.config/omarchy/plugins/io.github.ax1g.freewhisper ~/.local/share/freewhisper
+rm -rf ~/.config/freewhisper   # settings (optional)
 rm -f ~/.local/bin/freewhisper
 ```
 

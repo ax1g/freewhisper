@@ -30,6 +30,7 @@ Item {
   property bool demo: false
   property real since: 0
   property int recorderPid: 0
+  property string lastStateJson: ""
 
   readonly property bool recording: mode === "recording"
   readonly property bool busy: mode === "transcribing" || mode === "preparing"
@@ -160,13 +161,40 @@ Item {
     autoHide.stop()
   }
 
+  // State arrives through the private runtime state file, not process
+  // arguments, so transcripts never appear in another process's cmdline.
+  function applyStateText(raw) {
+    var trimmed = (raw || "").trim()
+    if (trimmed.length === 0 || trimmed === root.lastStateJson) return
+    root.lastStateJson = trimmed
+    var data
+    try {
+      data = JSON.parse(trimmed)
+    } catch (e) {
+      return
+    }
+    if (!data || data.state === "closed") {
+      root.close()
+      return
+    }
+    var written = Number(data.written) || 0
+    if (written > 0 && Date.now() - written > 15000 && data.state !== "recording") {
+      root.close()
+      return
+    }
+    root.open(trimmed)
+  }
+
   function invoke(argument) {
     if (actionProcess.running) return
     actionProcess.command = [root.scriptPath, argument]
     actionProcess.running = true
   }
 
-  Component.onCompleted: root.bars = root.emptyBars()
+  Component.onCompleted: {
+    root.bars = root.emptyBars()
+    root.applyStateText(stateReader.text())
+  }
 
   Timer {
     id: autoHide
@@ -216,6 +244,44 @@ Item {
 
   Process {
     id: actionProcess
+  }
+
+  FileView {
+    id: stateReader
+    path: (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/freewhisper/state.json"
+    printErrors: false
+    preload: false
+    blockAllReads: true
+  }
+
+  FileView {
+    id: stateWatcher
+    path: (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/freewhisper/state.json"
+    watchChanges: true
+    printErrors: false
+    preload: false
+    onFileChanged: {
+      stateWatcher.reload()
+      stateReader.reload()
+      root.applyStateText(stateReader.text())
+    }
+  }
+
+  // Locking the session clears any displayed transcript at once.
+  Timer {
+    interval: 3000
+    repeat: true
+    running: root.opened
+    onTriggered: if (!lockProcess.running) lockProcess.running = true
+  }
+
+  Process {
+    id: lockProcess
+    command: ["loginctl", "show-session", Quickshell.env("XDG_SESSION_ID") || "self", "-p", "LockedHint", "--value"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: if (text.trim() === "yes" && root.opened) { root.invoke("cancel"); root.close() }
+    }
   }
 
   PwObjectTracker {
@@ -351,6 +417,7 @@ Item {
             color: root.textColor
           }
         }
+
 
         Item {
           width: parent.width
@@ -499,6 +566,7 @@ Item {
         }
 
       }
+
     }
   }
 }
