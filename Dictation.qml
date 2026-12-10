@@ -353,7 +353,7 @@ Item {
           }
 
           Text {
-            visible: !root.recording && !root.busy && !root.demo
+            visible: !root.recording && !root.busy && !root.demo && !root.finished && !root.failed
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             text: root.stateGlyph
@@ -468,6 +468,21 @@ Item {
               duration: Math.max(1, Style.duration(1000))
               loops: Animation.Infinite
             }
+          }
+        }
+
+        Item {
+          width: root.controlSize
+          height: root.controlSize
+          visible: root.finished || root.failed
+
+          Text {
+            anchors.centerIn: parent
+            text: root.stateGlyph
+            textFormat: Text.PlainText
+            font.family: Style.font.family
+            font.pixelSize: Style.font.iconLarge
+            color: root.stateGlyphColor
           }
         }
 
