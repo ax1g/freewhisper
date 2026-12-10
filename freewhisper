@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# agx-dictation — local voice typing for Omarchy.
+# freewhisper — local voice typing for Omarchy.
 #
-# Usage: agx-dictation <toggle|start|stop|cancel|status|preview <state>>
+# Usage: freewhisper <toggle|start|stop|cancel|status|preview <state>>
 #
 # toggle  start recording when idle, transcribe and type when recording
 # start   begin recording the default source (16 kHz mono, whisper's format)
@@ -15,11 +15,11 @@
 
 set -uo pipefail
 
-STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/agx-dictation"
-MODEL="${AGX_DICTATION_MODEL:-$HOME/.local/share/agx-dictation/models/ggml-base.en.bin}"
+STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/freewhisper"
+MODEL="${FREEWHISPER_MODEL:-$HOME/.local/share/freewhisper/models/ggml-base.en.bin}"
 MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin"
-LANGUAGE="${AGX_DICTATION_LANGUAGE:-en}"
-THREADS="${AGX_DICTATION_THREADS:-$(nproc)}"
+LANGUAGE="${FREEWHISPER_LANGUAGE:-en}"
+THREADS="${FREEWHISPER_THREADS:-$(nproc)}"
 
 LOCK_FILE="$STATE_DIR/lock"
 PID_FILE="$STATE_DIR/recorder.pid"
@@ -28,13 +28,13 @@ WAV_FILE="$STATE_DIR/recording.wav"
 mkdir -p "$STATE_DIR"
 
 notify() {
-  omarchy-notification-send "Voice typing" "$1" >/dev/null 2>&1 || true
+  omarchy-notification-send "FreeWhisper" "$1" >/dev/null 2>&1 || true
 }
 
 # IPC into the shell's dictation overlay. Best effort: dictation still works
 # when the shell is restarting, only the card is missing for that moment.
 ipc() {
-  omarchy-shell -q dictation "$@" >/dev/null 2>&1 || true
+  omarchy-shell -q freewhisper "$@" >/dev/null 2>&1 || true
 }
 
 # While recording, the compositor sits in the dictated submap so Enter (or
@@ -240,7 +240,7 @@ case "${1:-}" in
         ipc close
         ;;
       *)
-        echo "Usage: agx-dictation preview <recording|transcribing|preparing|done|empty|error|close>" >&2
+        echo "Usage: freewhisper preview <recording|transcribing|preparing|done|empty|error|close>" >&2
         exit 1
         ;;
     esac
@@ -276,7 +276,7 @@ case "${1:-}" in
     cancel_recording
     ;;
   *)
-    echo "Usage: agx-dictation <toggle|start|stop|cancel|status|preview <state>>" >&2
+    echo "Usage: freewhisper <toggle|start|stop|cancel|status|preview <state>>" >&2
     exit 1
     ;;
 esac

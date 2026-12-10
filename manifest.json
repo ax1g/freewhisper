@@ -1,10 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "agx.dictation",
-  "name": "Voice typing",
-  "version": "0.1.0",
-  "author": "agx",
-  "description": "Windows-style voice typing overlay backed by whisper.cpp — records, transcribes locally, and types at the cursor.",
+  "id": "io.github.ax1g.freewhisper",
+  "name": "FreeWhisper",
+  "version": "1.0.0",
+  "author": "ax1g",
+  "license": "MIT",
+  "description": "Free, unlimited voice typing for Omarchy — a Windows-style SUPER+H dictation overlay powered by whisper.cpp. No paid app, no minute limits, no cloud: everything transcribes locally on your machine.",
   "kinds": [
     "panel"
   ],

@@ -20,7 +20,7 @@ Item {
   id: root
 
   readonly property string home: Quickshell.env("HOME")
-  readonly property string scriptPath: home + "/.local/bin/agx-dictation"
+  readonly property string scriptPath: home + "/.local/bin/freewhisper"
 
   property bool opened: false
   property string mode: ""
@@ -221,7 +221,7 @@ Item {
   }
 
   ShellIpc {
-    target: "dictation"
+    target: "freewhisper"
     function show(payloadJson: string): string {
       root.open(payloadJson)
       return "ok"
@@ -242,7 +242,7 @@ Item {
     id: panel
     shown: root.opened
     shownKeyboardFocus: WlrKeyboardFocus.None
-    WlrLayershell.namespace: "omarchy-dictation"
+    WlrLayershell.namespace: "freewhisper"
     mask: root.opened ? cardMask : emptyMask
 
     Region {

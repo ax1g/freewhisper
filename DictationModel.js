@@ -1,6 +1,6 @@
 .pragma library
 
-// Overlay state for agx-dictation. The script sends one JSON payload per
+// Overlay state for freewhisper. The script sends one JSON payload per
 // transition over the shell's `dictation` IPC target; everything here is a
 // pure function of that payload so the card never has to trust it.
 

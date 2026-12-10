@@ -1,4 +1,6 @@
-# agx.dictation — Voice typing for Omarchy
+# FreeWhisper — voice typing for Omarchy
+
+![FreeWhisper demo](assets/demo.mp4)
 
 A Windows 11-style voice-typing overlay for Omarchy/Hyprland: press
 **SUPER+H**, speak, press **Enter** — and the transcription is typed at your
@@ -7,7 +9,7 @@ cursor.
 ## Why
 
 Paid dictation apps put a price or a limit on your voice: subscriptions,
-monthly minute caps, "pro" tiers. This one has neither.
+monthly minute caps, "pro" tiers. FreeWhisper has neither.
 
 - **Free, unlimited, forever.** No account, no subscription, no minute or
   word limits, no paywall — ever.
@@ -34,7 +36,7 @@ hit an error. If your microphone is muted, dictation refuses to record (it
 never unmutes you) and tells you why.
 
 First run downloads the `ggml-base.en.bin` speech model (~148 MB) once to
-`~/.local/share/agx-dictation/models/`. After that it's fully offline.
+`~/.local/share/freewhisper/models/`. After that it's fully offline.
 
 ## Requirements
 
@@ -46,28 +48,29 @@ First run downloads the `ggml-base.en.bin` speech model (~148 MB) once to
 ## Install
 
 ```sh
-git clone https://github.com/ax1g/agx-dictation.git
-cd agx-dictation
+git clone https://github.com/ax1g/freewhisper.git
+cd freewhisper
 ./install.sh
 ```
 
-`install.sh` copies the plugin to `~/.config/omarchy/plugins/agx.dictation`,
-the helper to `~/.local/bin/agx-dictation`, enables the plugin, and adds the
-keybindings to `~/.config/hypr/bindings.lua` if they aren't there yet.
+`install.sh` copies the plugin to
+`~/.config/omarchy/plugins/io.github.ax1g.freewhisper`, the helper to
+`~/.local/bin/freewhisper`, enables the plugin, and adds the keybindings to
+`~/.config/hypr/bindings.lua` if they aren't there yet.
 
 Prefer manual? Copy `manifest.json`, `Dictation.qml`, `DictationModel.js`,
-and `i18n/` to `~/.config/omarchy/plugins/agx.dictation/`, copy
-`agx-dictation` to `~/.local/bin/` (`chmod +x`), run
-`omarchy plugin enable agx.dictation`, and add the bindings below to
-`~/.config/hypr/bindings.lua`:
+and `i18n/` to `~/.config/omarchy/plugins/io.github.ax1g.freewhisper/`, copy
+`freewhisper` to `~/.local/bin/` (`chmod +x`), run
+`omarchy plugin enable io.github.ax1g.freewhisper`, and add the bindings
+below to `~/.config/hypr/bindings.lua`:
 
 ```lua
-o.bind("SUPER + H", "Voice typing", "agx-dictation toggle")
+o.bind("SUPER + H", "FreeWhisper voice typing", "freewhisper toggle")
 
 hl.define_submap("dictate", function()
-  o.bind("RETURN", "Stop dictation", "agx-dictation toggle")
-  o.bind("SUPER + H", "Stop dictation", "agx-dictation toggle")
-  o.bind("ESCAPE", "Cancel dictation", "agx-dictation cancel")
+  o.bind("RETURN", "Stop dictation", "freewhisper toggle")
+  o.bind("SUPER + H", "Stop dictation", "freewhisper toggle")
+  o.bind("ESCAPE", "Cancel dictation", "freewhisper cancel")
 end)
 ```
 
@@ -86,9 +89,9 @@ Then `hyprctl reload` (or restart Hyprland).
 Preview every card state without touching the microphone:
 
 ```sh
-agx-dictation preview recording    # transcribing, preparing, done,
-agx-dictation preview transcribing # empty, error, close work too
-agx-dictation preview close
+freewhisper preview recording    # transcribing, preparing, done,
+freewhisper preview transcribing # empty, error, close work too
+freewhisper preview close
 ```
 
 ## Configuration
@@ -97,13 +100,26 @@ Environment variables (set them in your shell profile or the binding):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `AGX_DICTATION_MODEL` | `~/.local/share/agx-dictation/models/ggml-base.en.bin` | Whisper model file |
-| `AGX_DICTATION_LANGUAGE` | `en` | Recognition language |
-| `AGX_DICTATION_THREADS` | number of CPU threads | Whisper threads |
+| `FREEWHISPER_MODEL` | `~/.local/share/freewhisper/models/ggml-base.en.bin` | Whisper model file |
+| `FREEWHISPER_LANGUAGE` | `en` | Recognition language |
+| `FREEWHISPER_THREADS` | number of CPU threads | Whisper threads |
 
-Want better accuracy? Drop in `ggml-small.en.bin` (~488 MB) or `ggml-medium.en.bin`
-and point `AGX_DICTATION_MODEL` at it — same unlimited, local story, just
-slower and smarter.
+Want better accuracy? Drop in `ggml-small.en.bin` (~488 MB) or
+`ggml-medium.en.bin` and point `FREEWHISPER_MODEL` at it — same unlimited,
+local story, just slower and smarter.
+
+## Removal
+
+```sh
+omarchy plugin disable io.github.ax1g.freewhisper
+rm -rf ~/.config/omarchy/plugins/io.github.ax1g.freewhisper
+rm -f ~/.local/bin/freewhisper
+rm -rf ~/.local/share/freewhisper   # downloaded speech model (optional)
+```
+
+Then remove the `freewhisper toggle` / `freewhisper cancel` lines and the
+`dictate` submap block from `~/.config/hypr/bindings.lua` and run
+`hyprctl reload`. Nothing else on your system is touched.
 
 ## License
 
