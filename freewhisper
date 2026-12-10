@@ -228,13 +228,13 @@ case "${1:-}" in
         show_state recording --argjson pid 0 --argjson since "$(date +%s%3N)" --argjson demo true
         ;;
       error)
-        show_state error --arg message "Microphone is muted; unmute it before dictating"
+        show_state error --arg message "Microphone is muted; unmute it before dictating" --argjson demo true
         ;;
       done)
-        show_state done --arg text "This is a preview of the voice typing overlay."
+        show_state done --arg text "This is a preview of the voice typing overlay." --argjson demo true
         ;;
       transcribing | preparing | empty)
-        show_state "$2"
+        show_state "$2" --argjson demo true
         ;;
       close | idle)
         ipc close

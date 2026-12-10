@@ -49,10 +49,10 @@ Item {
 
   readonly property int pad: Style.space(12)
   readonly property int gap: Style.space(10)
-  readonly property int micSize: Style.space(32)
-  readonly property int controlSize: Style.space(32)
-  readonly property int cardWidth: Style.space(344)
-  readonly property int cardHeight: Style.space(72)
+  readonly property int micSize: Style.space(36)
+  readonly property int controlSize: Style.space(36)
+  readonly property int cardWidth: Style.space(272)
+  readonly property int cardHeight: Style.space(68)
   readonly property int waveHeight: Style.space(16)
 
   Commons.Translations {
@@ -106,10 +106,12 @@ Item {
       var t = Date.now() / 260
       value = 0.18 + 0.32 * Math.abs(Math.sin(t + next.length * 0.35)) + 0.16 * Math.abs(Math.sin(t * 1.9))
     } else {
-      var peak = Math.max(0, Math.min(1, root.peakValue))
-      var shaped = Math.pow(peak, 0.5) * 0.92
-      root.level = Math.max(shaped, root.level * 0.72)
-      value = root.level + 0.02
+      var peak = root.peakValue
+      // Peaks are on PipeWire's cubic scale; map -45..-15 dBFS to 0..1 so
+      // silence sits at the baseline instead of half height.
+      var target = peak > 0 ? Math.max(0, Math.min(1, (60 * Math.log(peak) / Math.LN10 + 45) / 30)) : 0
+      root.level = Math.max(target, root.level * 0.72)
+      value = root.level
     }
     if (root.demo) root.level = Math.max(0.12, Math.min(1, value))
     next.push(Math.min(1, value))
@@ -137,6 +139,13 @@ Item {
       autoHide.stop()
     } else {
       autoHide.interval = next.mode === "done" ? 1000 : next.mode === "error" ? 5200 : 2400
+      autoHide.restart()
+    }
+
+    // Previews only exist for inspection: close them after a couple of
+    // seconds instead of waiting for a script transition that never comes.
+    if (next.demo) {
+      autoHide.interval = 2000
       autoHide.restart()
     }
   }
@@ -307,24 +316,58 @@ Item {
         anchors.right: controls.left
         anchors.rightMargin: root.gap
         anchors.verticalCenter: parent.verticalCenter
-        spacing: Style.space(3)
+        spacing: root.busy ? Style.space(1) : Style.space(3)
 
         Item {
           width: parent.width
-          height: (root.finished || root.failed) ? 0 : root.waveHeight
+          height: Style.space(18)
+
+          Text {
+            id: primaryText
+            anchors.left: root.recording ? elapsedText.right : parent.left
+            anchors.leftMargin: root.recording ? Style.space(6) : 0
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(implicitWidth, parent.width - (elapsedText.visible ? elapsedText.implicitWidth + Style.space(10) : 0))
+            text: root.primaryLabel
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            maximumLineCount: 1
+            font.family: Style.font.family
+            font.pixelSize: root.recording ? Style.font.body : Style.font.title
+            font.bold: !root.recording
+            color: root.failed ? root.urgentColor : (root.recording ? root.dimColor : root.textColor)
+          }
+
+          Text {
+            id: elapsedText
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.recording
+            text: root.elapsed
+            textFormat: Text.PlainText
+            font.family: Style.font.family
+            font.pixelSize: Style.font.title
+            font.bold: true
+            color: root.textColor
+          }
+        }
+
+        Item {
+          width: parent.width
+          height: (root.finished || root.failed) ? 0 : (root.busy ? Style.space(12) : root.waveHeight)
 
           Row {
             visible: root.recording || root.demo
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.space(4)
+            spacing: Style.space(3)
 
             Repeater {
               model: root.bars
 
               Rectangle {
                 readonly property real value: Math.max(0.04, Math.min(1, modelData))
-                width: Math.max(2, Style.space(3))
+                width: Math.max(2, Style.space(2))
                 height: Math.round(Style.space(3) + value * (root.waveHeight - Style.space(3)))
                 radius: width / 2
                 anchors.verticalCenter: parent.verticalCenter
@@ -336,6 +379,7 @@ Item {
           Row {
             visible: root.busy
             anchors.left: parent.left
+            anchors.leftMargin: Style.space(6)
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(5)
 
@@ -343,11 +387,11 @@ Item {
               model: 3
 
               Rectangle {
-                width: Style.space(6)
+                width: Style.space(5)
                 height: width
                 radius: width / 2
                 color: root.accent
-                y: Style.space(8) - Math.max(0, Math.sin((root.dotPhase / 10 + index / 3) * Math.PI * 2)) * Style.space(4)
+                y: Style.space(5) - Math.max(0, Math.sin((root.dotPhase / 10 + index / 3) * Math.PI * 2)) * Style.space(3)
               }
             }
           }
@@ -359,40 +403,8 @@ Item {
             text: root.stateGlyph
             textFormat: Text.PlainText
             font.family: Style.font.family
-            font.pixelSize: Style.font.iconLarge
-            color: root.stateGlyphColor
-          }
-        }
-
-        Item {
-          width: parent.width
-          height: Style.space(18)
-
-          Text {
-            id: primaryText
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, parent.width - (elapsedText.visible ? elapsedText.implicitWidth + Style.space(10) : 0))
-            text: root.primaryLabel
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            maximumLineCount: 1
-            font.family: Style.font.family
             font.pixelSize: Style.font.title
-            font.bold: true
-            color: root.failed ? root.urgentColor : root.textColor
-          }
-
-          Text {
-            id: elapsedText
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            visible: root.recording
-            text: root.elapsed
-            textFormat: Text.PlainText
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-            color: root.dimColor
+            color: root.stateGlyphColor
           }
         }
 
