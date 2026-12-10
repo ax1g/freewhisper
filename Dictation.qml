@@ -311,7 +311,7 @@ Item {
 
         Item {
           width: parent.width
-          height: root.waveHeight
+          height: (root.finished || root.failed) ? 0 : root.waveHeight
 
           Row {
             visible: root.recording || root.demo
