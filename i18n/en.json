@@ -1,0 +1,14 @@
+{
+  "status.listening": "Listening…",
+  "status.transcribing": "Transcribing…",
+  "status.preparing": "Preparing speech model…",
+  "status.inserted": "Inserted",
+  "status.empty": "Nothing heard",
+  "status.error": "Voice typing failed",
+  "status.downloading": "Downloading once, about 148 MB",
+  "hint.listening": "Press Enter to stop and type",
+  "hint.empty": "Press SUPER + H and try again",
+  "action.stop": "Stop recording",
+  "action.cancel": "Cancel dictation",
+  "clipboard": "Copied to the clipboard"
+}

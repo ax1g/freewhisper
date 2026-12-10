@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "agx.dictation",
+  "name": "Voice typing",
+  "version": "0.1.0",
+  "author": "agx",
+  "description": "Windows-style voice typing overlay backed by whisper.cpp — records, transcribes locally, and types at the cursor.",
+  "kinds": [
+    "panel"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "panel": "Dictation.qml"
+  }
+}

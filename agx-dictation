@@ -1,0 +1,282 @@
+#!/usr/bin/env bash
+# agx-dictation — local voice typing for Omarchy.
+#
+# Usage: agx-dictation <toggle|start|stop|cancel|status|preview <state>>
+#
+# toggle  start recording when idle, transcribe and type when recording
+# start   begin recording the default source (16 kHz mono, whisper's format)
+# stop    stop, transcribe offline with whisper-cli, type at the cursor
+# cancel  discard the current recording without transcribing
+# status  print the current state for scripts and diagnostics
+# preview show the overlay in a state without recording (UI review only)
+#
+# The audio never leaves the machine. The default source must be live and
+# unmuted; dictation never changes the mute state itself.
+
+set -uo pipefail
+
+STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/agx-dictation"
+MODEL="${AGX_DICTATION_MODEL:-$HOME/.local/share/agx-dictation/models/ggml-base.en.bin}"
+MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin"
+LANGUAGE="${AGX_DICTATION_LANGUAGE:-en}"
+THREADS="${AGX_DICTATION_THREADS:-$(nproc)}"
+
+LOCK_FILE="$STATE_DIR/lock"
+PID_FILE="$STATE_DIR/recorder.pid"
+WAV_FILE="$STATE_DIR/recording.wav"
+
+mkdir -p "$STATE_DIR"
+
+notify() {
+  omarchy-notification-send "Voice typing" "$1" >/dev/null 2>&1 || true
+}
+
+# IPC into the shell's dictation overlay. Best effort: dictation still works
+# when the shell is restarting, only the card is missing for that moment.
+ipc() {
+  omarchy-shell -q dictation "$@" >/dev/null 2>&1 || true
+}
+
+# While recording, the compositor sits in the dictated submap so Enter (or
+# SUPER + H, or Escape to cancel) ends the dictation instead of reaching the
+# focused app. Entering and resetting from here keeps the submap tied to the
+# recorder's lifetime.
+submap_enter() {
+  hyprctl dispatch 'hl.dsp.submap("dictate")' >/dev/null 2>&1 || true
+}
+
+submap_reset() {
+  hyprctl dispatch 'hl.dsp.submap("reset")' >/dev/null 2>&1 || true
+}
+
+# state_json STATE [jq assignment...]
+state_json() {
+  local state="$1"
+  shift
+  jq -cn --arg state "$state" "$@" '$state as $s | {state: $s} + ($ARGS.named | del(.state))'
+}
+
+show_state() {
+  local state="$1"
+  shift
+  ipc show "$(state_json "$state" "$@")"
+}
+
+fail() {
+  submap_reset
+  show_state error --arg message "$1"
+  notify "$1"
+  exit 1
+}
+
+recording() {
+  [[ -f $PID_FILE ]] && kill -0 "$(cat "$PID_FILE" 2>/dev/null)" 2>/dev/null
+}
+
+stop_recorder() {
+  local pid
+  [[ -f $PID_FILE ]] || return 0
+  pid="$(cat "$PID_FILE" 2>/dev/null)"
+  rm -f "$PID_FILE"
+  [[ -n $pid ]] || return 0
+  kill "$pid" 2>/dev/null
+  for _ in $(seq 1 30); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.05
+  done
+  kill -9 "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+}
+
+ensure_model() {
+  [[ -s $MODEL ]] && return 0
+  show_state preparing
+  notify "Downloading speech model (~148 MB)…"
+  mkdir -p "$(dirname "$MODEL")"
+  local temporary="$MODEL.part"
+  if ! curl -fsSL --max-time 900 -o "$temporary" "$MODEL_URL"; then
+    rm -f "$temporary"
+    fail "Could not download the speech model"
+  fi
+  mv -f "$temporary" "$MODEL"
+}
+
+require_commands() {
+  local missing=()
+  local command
+  for command in "$@"; do
+    command -v "$command" >/dev/null 2>&1 || missing+=("$command")
+  done
+  ((${#missing[@]} == 0)) && return 0
+  fail "Missing ${missing[*]}; install whisper-cpp and wtype"
+}
+
+# Peak level of the clip, so near-silence never reaches the model (whisper
+# hallucinates words like "Thank you" on an empty recording).
+clip_is_silent() {
+  local peak
+  peak="$(ffmpeg -hide_banner -nostdin -i "$WAV_FILE" -af volumedetect -f null - 2>&1 |
+    sed -n 's/.*max_volume: \(-[0-9.]*\) dB.*/\1/p' | tail -n1)"
+  [[ -n $peak ]] || return 1
+  awk -v peak="$peak" 'BEGIN { exit !(peak <= -50) }'
+}
+
+start_recording() {
+  require_commands pw-record pactl whisper-cli wtype wl-copy
+
+  local source_name mute
+  source_name="$(pactl get-default-source 2>/dev/null)" || fail "No audio input found"
+  mute="$(LC_ALL=C pactl get-source-mute "$source_name" 2>/dev/null)" || fail "Cannot read the microphone state"
+  case "$mute" in
+    "Mute: yes") fail "Microphone is muted; unmute it before dictating" ;;
+    "Mute: no") ;;
+    *) fail "Cannot read the microphone state" ;;
+  esac
+
+  ensure_model
+
+  rm -f "$WAV_FILE"
+  # Close the lock FD in the child: it outlives this start invocation, and
+  # inheriting the lock would make every later toggle/stop exit silently.
+  pw-record --target="$source_name" --rate=16000 --channels=1 "$WAV_FILE" >/dev/null 2>&1 9>&- &
+  printf '%s\n' "$!" >"$PID_FILE"
+
+  # Give the recorder a moment to fail on a dead source before the card claims
+  # it is listening.
+  sleep 0.15
+  if ! recording; then
+    rm -f "$PID_FILE"
+    fail "Could not start recording"
+  fi
+
+  submap_enter
+
+  show_state recording \
+    --argjson pid "$(cat "$PID_FILE")" \
+    --argjson since "$(date +%s%3N)"
+}
+
+transcribe_recording() {
+  stop_recorder
+  # Leave the submap before the model runs: Enter should reach the app while
+  # whisper is working, not sit captured for a few seconds.
+  submap_reset
+  show_state transcribing
+
+  if [[ ! -s $WAV_FILE ]] || (($(stat -c%s "$WAV_FILE") < 10000)); then
+    rm -f "$WAV_FILE"
+    show_state empty
+    return 0
+  fi
+
+  if clip_is_silent; then
+    rm -f "$WAV_FILE"
+    show_state empty
+    return 0
+  fi
+
+  local text
+  text="$(timeout 90 whisper-cli -m "$MODEL" -l "$LANGUAGE" -t "$THREADS" -nt --no-prints -f "$WAV_FILE" 2>/dev/null |
+    sed -e '/^\[.*\]$/d' -e '/^[[:space:]]*$/d' |
+    tr '\n' ' ' |
+    sed -e 's/[[:space:]]\+/ /g' -e 's/^ //' -e 's/ $//' |
+    tr -d '\000-\010\013\014\016-\037' |
+    cut -c1-5000)"
+  rm -f "$WAV_FILE"
+
+  if [[ -z $text ]]; then
+    show_state empty
+    return 0
+  fi
+
+  # Keep the transcript on the clipboard even when typing into the focused
+  # window succeeds, so it is still there for a later paste.
+  if command -v wl-copy >/dev/null 2>&1; then
+    printf '%s' "$text" | wl-copy --type text/plain >/dev/null 2>&1 9>&- &
+    disown 2>/dev/null || true
+  fi
+
+  if wtype -- "$text" 2>/dev/null; then
+    show_state done --arg text "$text"
+  else
+    show_state done --arg text "$text" --arg message "Copied to the clipboard"
+  fi
+}
+
+cancel_recording() {
+  stop_recorder
+  submap_reset
+  rm -f "$WAV_FILE"
+  ipc close
+}
+
+case "${1:-}" in
+  status)
+    if recording; then
+      echo "recording"
+    elif [[ -f $LOCK_FILE ]] && ! flock -n "$LOCK_FILE" true 2>/dev/null; then
+      echo "transcribing"
+    else
+      echo "idle"
+    fi
+    exit 0
+    ;;
+  preview)
+    # Review and screenshot states without touching the microphone.
+    case "${2:-recording}" in
+      recording)
+        show_state recording --argjson pid 0 --argjson since "$(date +%s%3N)" --argjson demo true
+        ;;
+      error)
+        show_state error --arg message "Microphone is muted; unmute it before dictating"
+        ;;
+      done)
+        show_state done --arg text "This is a preview of the voice typing overlay."
+        ;;
+      transcribing | preparing | empty)
+        show_state "$2"
+        ;;
+      close | idle)
+        ipc close
+        ;;
+      *)
+        echo "Usage: agx-dictation preview <recording|transcribing|preparing|done|empty|error|close>" >&2
+        exit 1
+        ;;
+    esac
+    exit 0
+    ;;
+esac
+
+# One dictation at a time. The lock covers start, transcription and cancel so
+# a second tap cannot clobber the clip being read.
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+  exit 0
+fi
+
+case "${1:-}" in
+  toggle)
+    if recording; then transcribe_recording; else start_recording; fi
+    ;;
+  start)
+    recording || start_recording
+    ;;
+  stop)
+    if recording; then
+      transcribe_recording
+    else
+      # No recorder but the submap may still be armed (script killed mid-way):
+      # a plain stop always leaves the compositor in the main submap.
+      submap_reset
+      ipc close
+    fi
+    ;;
+  cancel)
+    cancel_recording
+    ;;
+  *)
+    echo "Usage: agx-dictation <toggle|start|stop|cancel|status|preview <state>>" >&2
+    exit 1
+    ;;
+esac
